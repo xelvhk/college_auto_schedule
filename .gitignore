@@ -22,3 +22,10 @@ build/
 # Реальные импортируемые данные колледжа не должны попадать в репозиторий.
 /data/
 /imports/
+
+# Local KTMU snapshots, upstream checkout, caches and operational notes.
+/tmp/
+/--output
+/.memoir_session.md
+/PROJECT_STATE.md
+/docs/ktmu-local-preview.md
