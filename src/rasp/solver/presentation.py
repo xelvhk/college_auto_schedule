@@ -108,12 +108,18 @@ def solver_result_payload(
                 "workloadRowCode": demand.workload_row_code,
                 "disciplineCode": demand.discipline_code,
                 "groupCode": assignment.group_code,
+                "groupCodes": assignment.participant_group_codes
+                or (assignment.group_code,),
                 "teacherCode": assignment.teacher_code,
                 "lessonDate": assignment.lesson_date.isoformat(),
                 "slotCode": assignment.slot_code,
                 "occupiedSlotCodes": assignment.occupied_slot_codes
                 or (assignment.slot_code,),
                 "roomCode": assignment.room_code,
+                "roomShareable": assignment.room_shareable,
+                "roomCapacity": assignment.room_capacity,
+                "requiredRoomCapacity": assignment.required_room_capacity,
+                "isRemote": assignment.is_remote,
             }
         )
     return {

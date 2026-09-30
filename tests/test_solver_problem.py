@@ -5,13 +5,16 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-from rasp.domain.models import ImportBatch
+from pydantic import ValidationError
+
+from rasp.domain.models import ImportBatch, WeeklyEventCount
 from rasp.imports.excel import read_import_workbook
 from rasp.solver import (
     DiagnosticSeverity,
     ScheduleAssignment,
     build_solver_problem,
     find_assignment_conflicts,
+    measure_schedule_quality,
 )
 
 
@@ -98,6 +101,57 @@ class SolverProblemTests(unittest.TestCase):
             {item.code for item in problem.diagnostics},
         )
 
+    def test_explicit_weekly_event_counts_preserve_exact_weeks(self) -> None:
+        workload = self.batch.workloads[0].model_copy(
+            update={
+                "total_academic_hours": 6,
+                "event_duration_hours": 2,
+                "weekly_event_counts": (
+                    WeeklyEventCount(
+                        teaching_week_number=1,
+                        event_count=1,
+                    ),
+                    WeeklyEventCount(
+                        teaching_week_number=2,
+                        event_count=2,
+                    ),
+                ),
+            }
+        )
+        batch = self.batch.model_copy(update={"workloads": (workload,)})
+
+        problem = build_solver_problem(batch, defer_placement_domains=True)
+
+        self.assertTrue(problem.is_ready)
+        self.assertEqual(len(problem.demands), 3)
+        self.assertEqual(
+            [item.duration_academic_hours for item in problem.demands],
+            [2, 2, 2],
+        )
+        self.assertEqual(
+            [item.eligible_week_starts for item in problem.demands],
+            [
+                (date(2026, 8, 31),),
+                (date(2026, 9, 7),),
+                (date(2026, 9, 7),),
+            ],
+        )
+
+    def test_explicit_weekly_event_counts_must_match_total_hours(self) -> None:
+        with self.assertRaisesRegex(ValidationError, "weekly event count hours"):
+            type(self.batch.workloads[0]).model_validate(
+                self.batch.workloads[0].model_dump()
+                | {
+                    "total_academic_hours": 6,
+                    "weekly_event_counts": (
+                        WeeklyEventCount(
+                            teaching_week_number=1,
+                            event_count=1,
+                        ),
+                    ),
+                },
+            )
+
 
 class AssignmentConflictTests(unittest.TestCase):
     def assignment(self, demand_code: str, **changes: object) -> ScheduleAssignment:
@@ -163,6 +217,74 @@ class AssignmentConflictTests(unittest.TestCase):
         )
 
         self.assertEqual([item.code for item in conflicts], ["group_double_booking"])
+
+    def test_remote_lessons_do_not_double_book_a_physical_room(self) -> None:
+        conflicts = find_assignment_conflicts(
+            (
+                self.assignment("W-001#001", is_remote=True),
+                self.assignment(
+                    "W-002#001",
+                    is_remote=True,
+                    group_code="ИС-102",
+                    teacher_code="T-002",
+                ),
+            )
+        )
+
+        self.assertEqual(conflicts, ())
+
+    def test_stream_conflicts_with_each_participant_group(self) -> None:
+        conflicts = find_assignment_conflicts(
+            (
+                self.assignment(
+                    "W-001#001",
+                    group_code="ИС-101",
+                    participant_group_codes=("ИС-101", "ИС-102"),
+                ),
+                self.assignment(
+                    "W-002#001",
+                    group_code="ИС-102",
+                    teacher_code="T-002",
+                    room_code="R-102",
+                ),
+            )
+        )
+
+        self.assertEqual([item.code for item in conflicts], ["group_double_booking"])
+        self.assertEqual(conflicts[0].object_code, "ИС-102")
+
+    def test_quality_counts_group_and_teacher_gaps_including_streams(self) -> None:
+        assignments = (
+            self.assignment(
+                "W-001#001",
+                group_code="G-001",
+                participant_group_codes=("G-001", "G-002"),
+                slot_code="S-01",
+                occupied_slot_codes=("S-01",),
+            ),
+            self.assignment(
+                "W-002#001",
+                group_code="G-002",
+                teacher_code="T-002",
+                room_code="R-002",
+                slot_code="S-03",
+                occupied_slot_codes=("S-03",),
+            ),
+            self.assignment(
+                "W-003#001",
+                group_code="G-003",
+                teacher_code="T-001",
+                room_code="R-003",
+                slot_code="S-04",
+                occupied_slot_codes=("S-04",),
+            ),
+        )
+
+        quality = measure_schedule_quality(assignments)
+
+        self.assertEqual(quality.group_gap_count, 1)
+        self.assertEqual(quality.teacher_gap_count, 2)
+        self.assertEqual(quality.total_gap_count, 3)
 
 
 if __name__ == "__main__":

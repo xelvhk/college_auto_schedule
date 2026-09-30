@@ -24,12 +24,6 @@ def find_assignment_conflicts(
             "Учебная группа назначена на два занятия одновременно",
         ),
         (
-            "room",
-            "room_code",
-            "room_double_booking",
-            "Аудитория назначена на два занятия одновременно",
-        ),
-        (
             "teacher",
             "teacher_code",
             "teacher_double_booking",
@@ -44,12 +38,19 @@ def find_assignment_conflicts(
                 assignment.slot_code,
             )
             for slot_code in occupied_slots:
-                key = (
-                    assignment.lesson_date,
-                    slot_code,
-                    getattr(assignment, attribute),
-                )
-                placements[key].append(assignment.demand_code)
+                if attribute == "group_code":
+                    resource_codes = assignment.participant_group_codes or (
+                        assignment.group_code,
+                    )
+                else:
+                    resource_codes = (getattr(assignment, attribute),)
+                for resource_code in resource_codes:
+                    key = (
+                        assignment.lesson_date,
+                        slot_code,
+                        resource_code,
+                    )
+                    placements[key].append(assignment.demand_code)
         for (lesson_date, slot_code, object_code), demand_codes in placements.items():
             if len(demand_codes) < 2:
                 continue
@@ -66,6 +67,50 @@ def find_assignment_conflicts(
                     remediation="Перенесите одно из занятий в другой интервал.",
                 )
             )
+
+    room_placements: defaultdict[
+        tuple[date, str, str], list[ScheduleAssignment]
+    ] = defaultdict(list)
+    for assignment in assignments:
+        if assignment.is_remote:
+            continue
+        for slot_code in assignment.occupied_slot_codes or (assignment.slot_code,):
+            room_placements[
+                (assignment.lesson_date, slot_code, assignment.room_code)
+            ].append(assignment)
+    for (lesson_date, slot_code, room_code), placed in room_placements.items():
+        if len(placed) < 2:
+            continue
+        capacities = {
+            item.room_capacity
+            for item in placed
+            if item.room_capacity is not None
+        }
+        shareable_without_overflow = (
+            all(item.room_shareable for item in placed)
+            and all(item.room_capacity is not None for item in placed)
+            and len(capacities) == 1
+            and sum(item.required_room_capacity or 1 for item in placed)
+            <= next(iter(capacities))
+        )
+        if shareable_without_overflow:
+            continue
+        conflicts.append(
+            SolverDiagnostic(
+                severity=DiagnosticSeverity.ERROR,
+                code="room_double_booking",
+                message="Аудитория назначена на два занятия одновременно",
+                section="room",
+                object_code=room_code,
+                lesson_date=lesson_date,
+                slot_code=slot_code,
+                demand_codes=tuple(sorted(item.demand_code for item in placed)),
+                remediation=(
+                    "Перенесите занятие или проверьте суммарную вместимость "
+                    "совместно используемого помещения."
+                ),
+            )
+        )
     conflicts.sort(
         key=lambda item: (
             item.code,

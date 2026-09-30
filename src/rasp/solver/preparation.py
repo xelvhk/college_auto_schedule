@@ -71,6 +71,26 @@ def _eligible_weeks(batch: ImportBatch, workload: WorkloadItem) -> tuple[date, .
     )
 
 
+def _explicit_week_starts(
+    batch: ImportBatch,
+    workload: WorkloadItem,
+) -> dict[int, date]:
+    periods = sorted(
+        (
+            period
+            for period in batch.calendar_periods
+            if period.period_type is CalendarPeriodType.TEACHING
+            and period.academic_year == workload.academic_year
+            and period.semester == workload.semester
+        ),
+        key=lambda period: (period.starts_on, period.ends_on, period.period_code),
+    )
+    starts = sorted(
+        {week for period in periods for week in _period_week_starts(period)}
+    )
+    return {number: week for number, week in enumerate(starts, start=1)}
+
+
 def _readiness_diagnostics(batch: ImportBatch) -> list[SolverDiagnostic]:
     report = analyze_schedule_readiness(batch)
     severity = {
@@ -119,7 +139,11 @@ def build_solver_problem(
         key=lambda item: item.workload_row_code,
     )
     demand_count = sum(
-        workload.total_academic_hours // workload.event_duration_hours
+        (
+            sum(item.event_count for item in workload.weekly_event_counts)
+            if workload.weekly_event_counts
+            else workload.total_academic_hours // workload.event_duration_hours
+        )
         for workload in ordered_workloads
     )
     if demand_count > MAX_LESSON_DEMANDS:
@@ -159,12 +183,53 @@ def build_solver_problem(
                     ),
                 )
             )
-        event_count = workload.total_academic_hours // workload.event_duration_hours
+        explicit_weeks = _explicit_week_starts(batch, workload)
+        explicit_events = tuple(
+            (item.teaching_week_number, number)
+            for item in sorted(
+                workload.weekly_event_counts,
+                key=lambda value: value.teaching_week_number,
+            )
+            for number in range(1, item.event_count + 1)
+        )
+        if workload.weekly_event_counts:
+            missing_weeks = sorted(
+                {
+                    week_number
+                    for week_number, _ in explicit_events
+                    if week_number not in explicit_weeks
+                }
+            )
+            if missing_weeks:
+                diagnostics.append(
+                    SolverDiagnostic(
+                        severity=DiagnosticSeverity.ERROR,
+                        code="explicit_teaching_week_missing",
+                        message=(
+                            "Явная недельная нагрузка ссылается на неделю "
+                            "за пределами учебного периода"
+                        ),
+                        section="workloads",
+                        object_code=workload.workload_row_code,
+                        remediation="Сверьте номер недели и учебный период.",
+                    )
+                )
+        event_count = (
+            len(explicit_events)
+            if workload.weekly_event_counts
+            else workload.total_academic_hours // workload.event_duration_hours
+        )
         group = groups.get(workload.group_code)
-        required_capacity = workload.room_capacity or (
+        required_capacity = None if workload.is_remote else workload.room_capacity or (
             group.headcount if group is not None else None
         )
         for number in range(1, event_count + 1):
+            if workload.weekly_event_counts:
+                week_number, _ = explicit_events[number - 1]
+                exact_week = explicit_weeks.get(week_number)
+                demand_weeks = (exact_week,) if exact_week is not None else ()
+            else:
+                demand_weeks = eligible_weeks
             demands.append(
                 LessonDemand(
                     demand_code=f"{workload.workload_row_code}#{number:03d}",
@@ -173,6 +238,10 @@ def build_solver_problem(
                     semester=workload.semester,
                     discipline_code=workload.discipline_code,
                     group_code=workload.group_code,
+                    participant_group_codes=(
+                        workload.participant_group_codes
+                        or (workload.group_code,)
+                    ),
                     subgroup=workload.subgroup,
                     stream=workload.stream,
                     teacher_code=workload.teacher_code,
@@ -182,11 +251,16 @@ def build_solver_problem(
                     required_room_type=workload.room_type,
                     required_room_capacity=required_capacity,
                     required_equipment_codes=workload.required_equipment_codes,
-                    eligible_week_starts=eligible_weeks,
+                    is_remote=workload.is_remote,
+                    eligible_week_starts=demand_weeks,
                 )
             )
 
-    if defer_placement_domains or demand_count > TWO_STAGE_DEMAND_THRESHOLD:
+    if (
+        defer_placement_domains
+        or demand_count > TWO_STAGE_DEMAND_THRESHOLD
+        or any(item.weekly_event_counts for item in ordered_workloads)
+    ):
         diagnostics.append(
             SolverDiagnostic(
                 severity=DiagnosticSeverity.WARNING,

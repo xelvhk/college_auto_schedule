@@ -53,6 +53,7 @@ class LessonDemand(DomainModel):
     semester: int = Field(ge=1, le=2)
     discipline_code: Code
     group_code: Code
+    participant_group_codes: tuple[Code, ...] = ()
     subgroup: str | None = Field(default=None, max_length=64)
     stream: str | None = Field(default=None, max_length=64)
     teacher_code: Code
@@ -62,6 +63,7 @@ class LessonDemand(DomainModel):
     required_room_type: str | None = Field(default=None, max_length=64)
     required_room_capacity: int | None = Field(default=None, gt=0)
     required_equipment_codes: tuple[Code, ...] = ()
+    is_remote: bool = False
     eligible_week_starts: tuple[date, ...]
 
 
@@ -71,6 +73,9 @@ class PlacementOption(DomainModel):
     slot_codes: tuple[Code, ...] = Field(min_length=1)
     room_code: Code
     teacher_code: Code
+    room_shareable: bool = False
+    room_capacity: int | None = Field(default=None, gt=0)
+    is_remote: bool = False
 
 
 class WorkloadPlacementDomain(DomainModel):
@@ -96,16 +101,22 @@ class SolverOptions(DomainModel):
     mode: SolverMode = SolverMode.COMPLETE
     seed: int = Field(default=0, ge=0, le=MAX_SOLVER_SEED)
     time_limit_seconds: int = Field(default=30, ge=1, le=300)
+    search_workers: int = Field(default=1, ge=1, le=16)
 
 
 class ScheduleAssignment(DomainModel):
     demand_code: DemandCode
     teacher_code: Code
     group_code: Code
+    participant_group_codes: tuple[Code, ...] = ()
     room_code: Code
     lesson_date: date
     slot_code: Code
     occupied_slot_codes: tuple[Code, ...] = ()
+    room_shareable: bool = False
+    room_capacity: int | None = Field(default=None, gt=0)
+    required_room_capacity: int | None = Field(default=None, gt=0)
+    is_remote: bool = False
 
 
 class SolverResult(DomainModel):

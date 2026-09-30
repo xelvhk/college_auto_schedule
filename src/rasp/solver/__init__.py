@@ -21,6 +21,7 @@ from rasp.solver.contracts import (
 )
 from rasp.solver.preparation import build_solver_problem
 from rasp.solver.presentation import solver_problem_payload, solver_result_payload
+from rasp.solver.quality import ScheduleQualityMetrics, measure_schedule_quality
 from rasp.solver.service import solve_schedule_batch
 from rasp.solver.two_stage import TwoStageScheduleSolver, TwoStageSolverMetrics
 
@@ -32,6 +33,7 @@ __all__ = [
     "MAX_SOLVER_SEED",
     "PlacementOption",
     "ScheduleAssignment",
+    "ScheduleQualityMetrics",
     "ScheduleSolver",
     "SolverDiagnostic",
     "SolverMode",
@@ -45,6 +47,7 @@ __all__ = [
     "build_solver_problem",
     "estimate_solver_complexity",
     "find_assignment_conflicts",
+    "measure_schedule_quality",
     "solver_problem_payload",
     "solver_result_payload",
     "solve_schedule_batch",

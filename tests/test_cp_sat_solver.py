@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from pydantic import ValidationError
 
+from rasp.domain.models import WeeklyEventCount
 from rasp.imports.excel import read_import_workbook
 from rasp.solver import (
     CpSatScheduleSolver,
@@ -88,6 +89,8 @@ class CpSatScheduleSolverTests(unittest.TestCase):
                     slot_codes=assignment.occupied_slot_codes,
                     room_code=assignment.room_code,
                     teacher_code=assignment.teacher_code,
+                    room_shareable=assignment.room_shareable,
+                    room_capacity=assignment.room_capacity,
                 ),
                 domains[item.workload_row_code],
             )
@@ -136,6 +139,142 @@ class CpSatScheduleSolverTests(unittest.TestCase):
 
         self.assertEqual(result.status, SolverStatus.INFEASIBLE)
 
+    def test_shareable_room_uses_student_capacity_instead_of_exclusive_booking(self) -> None:
+        first = demand("W-001#001", "W-001")
+        second = demand("W-002#001", "W-002", teacher="T-002").model_copy(
+            update={"group_code": "G-002", "required_room_capacity": 25}
+        )
+        first = first.model_copy(update={"required_room_capacity": 25})
+        shared_option = option("2026-09-01").model_copy(
+            update={"room_shareable": True, "room_capacity": 60}
+        )
+        problem = SolverProblem(
+            source_workload_count=2,
+            demands=(first, second),
+            diagnostics=(),
+            placement_domains=(
+                WorkloadPlacementDomain(
+                    workload_row_code="W-001",
+                    options=(shared_option,),
+                ),
+                WorkloadPlacementDomain(
+                    workload_row_code="W-002",
+                    options=(
+                        shared_option.model_copy(update={"teacher_code": "T-002"}),
+                    ),
+                ),
+            ),
+        )
+
+        result = CpSatScheduleSolver().solve(problem, SolverOptions())
+
+        self.assertEqual(result.status, SolverStatus.FEASIBLE)
+        self.assertEqual(find_assignment_conflicts(result.assignments), ())
+
+    def test_shareable_room_rejects_combined_capacity_overflow(self) -> None:
+        first = demand("W-001#001", "W-001").model_copy(
+            update={"required_room_capacity": 31}
+        )
+        second = demand("W-002#001", "W-002", teacher="T-002").model_copy(
+            update={"group_code": "G-002", "required_room_capacity": 31}
+        )
+        shared_option = option("2026-09-01").model_copy(
+            update={"room_shareable": True, "room_capacity": 60}
+        )
+        problem = SolverProblem(
+            source_workload_count=2,
+            demands=(first, second),
+            diagnostics=(),
+            placement_domains=(
+                WorkloadPlacementDomain(
+                    workload_row_code="W-001",
+                    options=(shared_option,),
+                ),
+                WorkloadPlacementDomain(
+                    workload_row_code="W-002",
+                    options=(
+                        shared_option.model_copy(update={"teacher_code": "T-002"}),
+                    ),
+                ),
+            ),
+        )
+
+        result = CpSatScheduleSolver().solve(problem, SolverOptions())
+
+        self.assertEqual(result.status, SolverStatus.INFEASIBLE)
+
+    def test_remote_and_inperson_lessons_use_different_days(self) -> None:
+        remote = demand("W-001#001", "W-001").model_copy(
+            update={"is_remote": True}
+        )
+        inperson = demand("W-002#001", "W-002", teacher="T-002")
+        remote_option = option("2026-09-01", "REMOTE", "S-01").model_copy(
+            update={"is_remote": True}
+        )
+        problem = SolverProblem(
+            source_workload_count=2,
+            demands=(remote, inperson),
+            diagnostics=(),
+            placement_domains=(
+                WorkloadPlacementDomain(
+                    workload_row_code="W-001",
+                    options=(remote_option,),
+                ),
+                WorkloadPlacementDomain(
+                    workload_row_code="W-002",
+                    options=(
+                        option("2026-09-01", "R-001", "S-02").model_copy(
+                            update={"teacher_code": "T-002"}
+                        ),
+                        option("2026-09-02", "R-001", "S-01").model_copy(
+                            update={"teacher_code": "T-002"}
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        result = CpSatScheduleSolver().solve(problem, SolverOptions())
+
+        self.assertEqual(result.status, SolverStatus.FEASIBLE)
+        selected = {item.demand_code: item for item in result.assignments}
+        self.assertEqual(selected["W-002#001"].lesson_date, date(2026, 9, 2))
+
+    def test_two_stage_greedy_keeps_remote_and_inperson_days_separate(self) -> None:
+        remote = demand("W-001#001", "W-001").model_copy(
+            update={"is_remote": True}
+        )
+        inperson = demand("W-002#001", "W-002", teacher="T-002")
+        placements = (
+            WorkloadPlacementDomain(
+                workload_row_code="W-001",
+                options=(
+                    option("2026-09-01", "REMOTE", "S-01").model_copy(
+                        update={"is_remote": True}
+                    ),
+                ),
+            ),
+            WorkloadPlacementDomain(
+                workload_row_code="W-002",
+                options=(
+                    option("2026-09-01", "R-001", "S-02").model_copy(
+                        update={"teacher_code": "T-002"}
+                    ),
+                    option("2026-09-02", "R-001", "S-01").model_copy(
+                        update={"teacher_code": "T-002"}
+                    ),
+                ),
+            ),
+        )
+
+        result = TwoStageScheduleSolver._solve_week_greedily(
+            (remote, inperson), placements, seed=0, attempt=0
+        )
+
+        self.assertIsNotNone(result)
+        selected = {item.demand_code: item for item in result or ()}
+        self.assertEqual(selected["W-002#001"].lesson_date, date(2026, 9, 2))
+
     def test_not_ready_and_unsupported_modes_are_not_started(self) -> None:
         not_ready = SolverProblem(
             source_workload_count=0,
@@ -170,6 +309,13 @@ class CpSatScheduleSolverTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValidationError):
                 SolverOptions(seed=value)
 
+    def test_search_workers_are_bounded_and_default_to_deterministic_one(self) -> None:
+        self.assertEqual(SolverOptions().search_workers, 1)
+        self.assertEqual(SolverOptions(search_workers=8).search_workers, 8)
+        for value in (0, 17):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                SolverOptions(search_workers=value)
+
     def test_complexity_estimate_counts_future_boolean_variables(self) -> None:
         problem = SolverProblem(
             source_workload_count=1,
@@ -197,6 +343,40 @@ class CpSatScheduleSolverTests(unittest.TestCase):
         self.assertEqual(estimate.boolean_variable_count, 6)
         self.assertEqual(estimate.ordering_constraint_count, 2)
         self.assertEqual(estimate.resource_usage_reference_count, 36)
+
+    def test_complexity_counts_every_stream_group_and_skips_remote_room(self) -> None:
+        problem = SolverProblem(
+            source_workload_count=1,
+            demands=(
+                demand("W-001#001", "W-001").model_copy(
+                    update={
+                        "participant_group_codes": ("IS-101", "IS-102"),
+                        "is_remote": True,
+                    }
+                ),
+            ),
+            diagnostics=(),
+            placement_domains=(
+                WorkloadPlacementDomain(
+                    workload_row_code="W-001",
+                    options=(
+                        option("2026-09-01", "REMOTE", "S-01", "S-02"),
+                        option("2026-09-02", "REMOTE", "S-01", "S-02"),
+                    ),
+                ),
+            ),
+        )
+
+        estimate = estimate_solver_complexity(problem)
+
+        option_slot_count = sum(
+            len(option.slot_codes)
+            for option in problem.placement_domains[0].options
+        )
+        self.assertEqual(
+            estimate.resource_usage_reference_count,
+            option_slot_count * 3,
+        )
 
     def test_excessive_boolean_variable_estimate_blocks_solver(self) -> None:
         problem = SolverProblem(
@@ -235,6 +415,95 @@ class CpSatScheduleSolverTests(unittest.TestCase):
             batch,
             SolverOptions(seed=3, time_limit_seconds=30),
         )
+
+        self.assertEqual(result.status, SolverStatus.FEASIBLE)
+        self.assertEqual(len(result.assignments), 36)
+        self.assertEqual(find_assignment_conflicts(result.assignments), ())
+
+    def test_two_stage_greedy_prefers_adjacent_slot_over_group_gap(self) -> None:
+        first = demand("W-001#001", "W-001").model_copy(
+            update={"duration_academic_hours": 1}
+        )
+        second = demand("W-002#001", "W-002").model_copy(
+            update={"duration_academic_hours": 1}
+        )
+        assignments = TwoStageScheduleSolver._solve_week_greedily(
+            (first, second),
+            (
+                WorkloadPlacementDomain(
+                    workload_row_code="W-001",
+                    options=(option("2026-09-01", "R-001", "S-01"),),
+                ),
+                WorkloadPlacementDomain(
+                    workload_row_code="W-002",
+                    options=(
+                        option("2026-09-01", "R-002", "S-03"),
+                        option("2026-09-01", "R-002", "S-02"),
+                    ),
+                ),
+            ),
+            seed=0,
+            attempt=0,
+        )
+
+        self.assertIsNotNone(assignments)
+        self.assertEqual(
+            {item.slot_code for item in assignments or ()},
+            {"S-01", "S-02"},
+        )
+
+    def test_two_stage_solver_honors_explicit_weekly_event_counts(self) -> None:
+        batch = read_import_workbook(FIXTURES / "valid-import.xlsx")
+        workload = type(batch.workloads[0]).model_validate(
+            batch.workloads[0].model_dump()
+            | {
+                "cycle_code": None,
+                "cycle_week_numbers": (),
+                "weekly_event_counts": (
+                    WeeklyEventCount(teaching_week_number=1, event_count=2),
+                    WeeklyEventCount(teaching_week_number=2, event_count=3),
+                    *tuple(
+                        WeeklyEventCount(
+                            teaching_week_number=week_number,
+                            event_count=2,
+                        )
+                        for week_number in range(3, 18)
+                    ),
+                    WeeklyEventCount(teaching_week_number=18, event_count=1),
+                ),
+            }
+        )
+        exact_batch = batch.model_copy(update={"workloads": (workload,)})
+
+        result = TwoStageScheduleSolver(room_candidate_limit=1).solve_batch(
+            exact_batch,
+            SolverOptions(seed=3, time_limit_seconds=30),
+        )
+
+        self.assertEqual(result.status, SolverStatus.FEASIBLE)
+        week_counts: dict[date, int] = {}
+        for assignment in result.assignments:
+            week_start = assignment.lesson_date.fromordinal(
+                assignment.lesson_date.toordinal() - assignment.lesson_date.weekday()
+            )
+            week_counts[week_start] = week_counts.get(week_start, 0) + 1
+        self.assertEqual(
+            list(week_counts.values()),
+            [2, 3, *([2] * 15), 1],
+        )
+
+    def test_two_stage_solver_falls_back_to_cp_sat_when_greedy_stalls(self) -> None:
+        batch = read_import_workbook(FIXTURES / "valid-import.xlsx")
+
+        with patch.object(
+            TwoStageScheduleSolver,
+            "_solve_week_greedily",
+            return_value=None,
+        ):
+            result = TwoStageScheduleSolver(room_candidate_limit=1).solve_batch(
+                batch,
+                SolverOptions(seed=3, time_limit_seconds=30),
+            )
 
         self.assertEqual(result.status, SolverStatus.FEASIBLE)
         self.assertEqual(len(result.assignments), 36)

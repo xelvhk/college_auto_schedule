@@ -77,6 +77,13 @@ class CpSatScheduleSolver:
         resource_usage: defaultdict[
             tuple[str, str, date, str], list[cp_model.IntVar]
         ] = defaultdict(list)
+        room_usage: defaultdict[
+            tuple[str, date, str],
+            list[tuple[cp_model.IntVar, int, bool, int]],
+        ] = defaultdict(list)
+        day_format_usage: defaultdict[
+            tuple[str, str, date, bool], list[cp_model.IntVar]
+        ] = defaultdict(list)
 
         for demand in sorted(problem.demands, key=lambda item: item.demand_code):
             placements = domains[demand.workload_row_code]
@@ -85,12 +92,32 @@ class CpSatScheduleSolver:
                 variable = model.new_bool_var(f"place_{demand.demand_code}_{index}")
                 variables[(demand.demand_code, index)] = variable
                 demand_variables.append(variable)
+                day_resources = [
+                    ("group", group_code)
+                    for group_code in (
+                        demand.participant_group_codes or (demand.group_code,)
+                    )
+                ]
+                day_resources.append(("teacher", placement.teacher_code))
+                for resource_type, resource_code in day_resources:
+                    day_format_usage[
+                        (
+                            resource_type,
+                            resource_code,
+                            placement.lesson_date,
+                            placement.is_remote,
+                        )
+                    ].append(variable)
                 for slot_code in placement.slot_codes:
-                    for resource_type, resource_code in (
-                        ("group", demand.group_code),
-                        ("teacher", placement.teacher_code),
-                        ("room", placement.room_code),
-                    ):
+                    resources = [
+                        ("group", group_code)
+                        for group_code in (
+                            demand.participant_group_codes
+                            or (demand.group_code,)
+                        )
+                    ]
+                    resources.append(("teacher", placement.teacher_code))
+                    for resource_type, resource_code in resources:
                         resource_usage[
                             (
                                 resource_type,
@@ -99,6 +126,17 @@ class CpSatScheduleSolver:
                                 slot_code,
                             )
                         ].append(variable)
+                    if not placement.is_remote:
+                        room_usage[
+                            (placement.room_code, placement.lesson_date, slot_code)
+                        ].append(
+                            (
+                                variable,
+                                demand.required_room_capacity or 1,
+                                placement.room_shareable,
+                                placement.room_capacity or 1,
+                            )
+                        )
             model.add_exactly_one(demand_variables)
 
         demands_by_workload: defaultdict[str, list[str]] = defaultdict(list)
@@ -122,11 +160,55 @@ class CpSatScheduleSolver:
             used_variables = resource_usage[key]
             if len(used_variables) > 1:
                 model.add_at_most_one(used_variables)
+        for key in sorted(room_usage, key=lambda item: tuple(map(str, item))):
+            usages = room_usage[key]
+            if len(usages) <= 1:
+                continue
+            if all(shareable for _, _, shareable, _ in usages):
+                room_capacities = {capacity for _, _, _, capacity in usages}
+                if len(room_capacities) != 1:
+                    return self._not_started(
+                        problem,
+                        options,
+                        "inconsistent_room_capacity",
+                        "Для помещения указана противоречивая вместимость.",
+                    )
+                model.add(
+                    sum(variable * units for variable, units, _, _ in usages)
+                    <= next(iter(room_capacities))
+                )
+            else:
+                model.add_at_most_one(variable for variable, _, _, _ in usages)
+
+        day_resource_keys = sorted(
+            {(kind, code, lesson_date) for kind, code, lesson_date, _ in day_format_usage},
+            key=lambda item: tuple(map(str, item)),
+        )
+        for resource_type, resource_code, lesson_date in day_resource_keys:
+            remote = day_format_usage.get(
+                (resource_type, resource_code, lesson_date, True), []
+            )
+            inperson = day_format_usage.get(
+                (resource_type, resource_code, lesson_date, False), []
+            )
+            if not remote or not inperson:
+                continue
+            remote_day = model.new_bool_var(
+                f"remote_day_{resource_type}_{resource_code}_{lesson_date}"
+            )
+            inperson_day = model.new_bool_var(
+                f"inperson_day_{resource_type}_{resource_code}_{lesson_date}"
+            )
+            for variable in remote:
+                model.add(variable <= remote_day)
+            for variable in inperson:
+                model.add(variable <= inperson_day)
+            model.add_at_most_one(remote_day, inperson_day)
 
         solver = cp_model.CpSolver()
         solver.parameters.max_time_in_seconds = options.time_limit_seconds
         solver.parameters.random_seed = options.seed
-        solver.parameters.num_search_workers = 1
+        solver.parameters.num_search_workers = options.search_workers
         status = solver.solve(model)
 
         if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -143,10 +225,18 @@ class CpSatScheduleSolver:
                         demand_code=demand.demand_code,
                         teacher_code=selected.teacher_code,
                         group_code=demand.group_code,
+                        participant_group_codes=(
+                            demand.participant_group_codes
+                            or (demand.group_code,)
+                        ),
                         room_code=selected.room_code,
                         lesson_date=selected.lesson_date,
                         slot_code=selected.slot_codes[0],
                         occupied_slot_codes=selected.slot_codes,
+                        room_shareable=selected.room_shareable,
+                        room_capacity=selected.room_capacity,
+                        required_room_capacity=demand.required_room_capacity,
+                        is_remote=selected.is_remote,
                     )
                 )
             return SolverResult(

@@ -470,6 +470,11 @@ class Room(DomainModel):
         return value
 
 
+class WeeklyEventCount(DomainModel):
+    teaching_week_number: int = Field(ge=1, le=52)
+    event_count: int = Field(ge=1, le=20)
+
+
 class WorkloadItem(DomainModel):
     workload_row_code: Code
     academic_year: Annotated[
@@ -479,6 +484,7 @@ class WorkloadItem(DomainModel):
     discipline_code: Code
     discipline_name: ShortText
     group_code: Code
+    participant_group_codes: tuple[Code, ...] = ()
     subgroup: str | None = Field(default=None, max_length=64)
     stream: str | None = Field(default=None, max_length=64)
     teacher_code: Code
@@ -488,10 +494,12 @@ class WorkloadItem(DomainModel):
     recurrence: str | None = Field(default=None, max_length=64)
     cycle_code: Code | None = None
     cycle_week_numbers: tuple[int, ...] = ()
+    weekly_event_counts: tuple[WeeklyEventCount, ...] = ()
     lesson_bundle_code: Code | None = None
     room_type: str | None = Field(default=None, max_length=64)
     room_capacity: int | None = Field(default=None, gt=0)
     required_equipment_codes: tuple[Code, ...] = ()
+    is_remote: bool = False
 
     @field_validator(
         "workload_row_code",
@@ -517,6 +525,17 @@ class WorkloadItem(DomainModel):
             return tuple(sorted({str(part).strip().upper() for part in value}))
         return value
 
+    @field_validator("participant_group_codes", mode="before")
+    @classmethod
+    def parse_participant_groups(cls, value: object) -> object:
+        if value is None:
+            return ()
+        if isinstance(value, str):
+            value = tuple(part.strip() for part in value.split(";") if part.strip())
+        if isinstance(value, (tuple, list)):
+            return tuple(sorted({str(part).strip().upper() for part in value}))
+        return value
+
     @field_validator("cycle_week_numbers", mode="before")
     @classmethod
     def parse_cycle_week_numbers(cls, value: object) -> object:
@@ -534,6 +553,24 @@ class WorkloadItem(DomainModel):
             raise ValueError(
                 "total_academic_hours must be divisible by event_duration_hours"
             )
+        if self.weekly_event_counts:
+            week_numbers = [
+                item.teaching_week_number for item in self.weekly_event_counts
+            ]
+            if len(week_numbers) != len(set(week_numbers)):
+                raise ValueError("weekly event count weeks must be unique")
+            explicit_hours = sum(
+                item.event_count * self.event_duration_hours
+                for item in self.weekly_event_counts
+            )
+            if explicit_hours != self.total_academic_hours:
+                raise ValueError(
+                    "weekly event count hours must match total_academic_hours"
+                )
+            if self.cycle_code is not None or self.cycle_week_numbers:
+                raise ValueError(
+                    "weekly_event_counts cannot be combined with an academic cycle"
+                )
         if self.cycle_code is None and self.cycle_week_numbers:
             raise ValueError("cycle_week_numbers require cycle_code")
         if self.cycle_code is not None and not self.cycle_week_numbers:

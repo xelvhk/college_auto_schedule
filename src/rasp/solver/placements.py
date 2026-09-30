@@ -338,6 +338,9 @@ def build_placement_domains(
     )
     for workload in sorted(workloads, key=lambda item: item.workload_row_code):
         group = groups.get(workload.group_code)
+        participant_group_codes = (
+            workload.participant_group_codes or (workload.group_code,)
+        )
         options: list[PlacementOption] = []
         if group is not None and group.study_week_type not in STUDY_WEEK_DAYS:
             diagnostics.append(
@@ -361,6 +364,9 @@ def build_placement_domains(
             workload.event_duration_hours,
         )
         rooms = (
+            (None,)
+            if workload.is_remote
+            else
             _matching_rooms(
                 batch,
                 workload,
@@ -392,19 +398,22 @@ def build_placement_domains(
                     effective_teacher_code,
                     actual_date,
                     slots,
-                ) or not _resource_is_available(
-                    availability,
-                    ResourceType.GROUP,
-                    workload.group_code,
-                    actual_date,
-                    slots,
+                ) or not all(
+                    _resource_is_available(
+                        availability,
+                        ResourceType.GROUP,
+                        group_code,
+                        actual_date,
+                        slots,
+                    )
+                    for group_code in participant_group_codes
                 ):
                     continue
                 for room in rooms:
-                    if not _resource_is_available(
+                    if room is not None and not _resource_is_available(
                         availability,
                         ResourceType.ROOM,
-                        room.room_code,
+                            room.room_code,
                         actual_date,
                         slots,
                     ):
@@ -414,8 +423,14 @@ def build_placement_domains(
                             lesson_date=actual_date,
                             teaching_week_start=_monday(schedule_date),
                             slot_codes=tuple(slot.slot_code for slot in slots),
-                            room_code=room.room_code,
+                            room_code=(room.room_code if room is not None else "REMOTE"),
                             teacher_code=effective_teacher_code,
+                            room_shareable=(
+                                room is not None
+                                and "EQ-SHAREABLE" in room.equipment_codes
+                            ),
+                            room_capacity=(room.capacity if room is not None else None),
+                            is_remote=workload.is_remote,
                         )
                     )
                     total_options += 1

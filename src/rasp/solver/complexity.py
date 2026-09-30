@@ -24,6 +24,14 @@ def estimate_solver_complexity(problem: SolverProblem) -> SolverComplexityEstima
     demands_by_workload = Counter(
         demand.workload_row_code for demand in problem.demands
     )
+    demand_resources_by_workload = {
+        demand.workload_row_code: (
+            len(demand.participant_group_codes or (demand.group_code,))
+            + 1
+            + (0 if demand.is_remote else 1)
+        )
+        for demand in problem.demands
+    }
     placement_option_count = 0
     boolean_variable_count = 0
     resource_usage_reference_count = 0
@@ -31,8 +39,9 @@ def estimate_solver_complexity(problem: SolverProblem) -> SolverComplexityEstima
         demand_count = demands_by_workload[domain.workload_row_code]
         placement_option_count += len(domain.options)
         boolean_variable_count += demand_count * len(domain.options)
+        resource_count = demand_resources_by_workload[domain.workload_row_code]
         resource_references_per_demand = sum(
-            len(option.slot_codes) * 3 for option in domain.options
+            len(option.slot_codes) * resource_count for option in domain.options
         )
         resource_usage_reference_count += (
             demand_count * resource_references_per_demand
