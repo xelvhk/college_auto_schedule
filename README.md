@@ -1,71 +1,49 @@
 # College Auto Schedule
 
+[Русская версия](README.ru.md)
+
 [![CI](https://github.com/xelvhk/college_auto_schedule/actions/workflows/ci.yml/badge.svg)](https://github.com/xelvhk/college_auto_schedule/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![Status](https://img.shields.io/badge/status-alpha-D97706)
 ![Privacy](https://img.shields.io/badge/data-local--first-2563EB)
 
-Локальная система подготовки исходных данных и автоматического составления расписания колледжа. Проект строится как независимая реализация по нормативным требованиям, пользовательским сценариям и собственным приёмочным тестам: с прозрачными правилами и проверяемыми ограничениями.
+Local college schedule automation system for guarded Excel imports, versioned local data, readiness checks, and CP-SAT draft generation.
 
-Генератор расписания уже строит первый допустимый черновик: выбирает дату, последовательные интервалы и аудиторию для каждого занятия без пересечений группы, преподавателя и помещения. Оптимизация качества, версии расписаний и ручной редактор остаются следующими этапами.
+## Problem
 
-## Ценность продукта
+- Timetable source data often lives in fragile spreadsheets with inconsistent references.
+- Operators need validation and preview before changing active working data.
+- Schedule generation must respect groups, teachers, rooms, calendar exceptions, and resource conflicts.
+- Sensitive education data should stay local by default.
 
-- Один источник данных для преподавателей, групп, студентов, нагрузки, специальностей, учебных планов и дисциплин.
-- Предпросмотр и единый отчёт готовности к расчёту до изменения рабочих данных.
-- Атомарная активация: либо сохраняется весь согласованный пакет, либо активная версия не меняется.
-- Проверка дисциплин, семестров, видов занятий и часов нагрузки по учебному плану группы.
-- Локальная обработка персональных данных без обязательного облачного сервиса.
-- Планируемая поставка как Windows-приложение с обычным установщиком и без отдельной установки Python.
+## Stack
 
-## Основные сценарии
+- Python 3.12, Pydantic 2
+- FastAPI, Uvicorn, vanilla JavaScript
+- SQLite with versioned transactions
+- openpyxl + defusedxml for Excel ingestion
+- OR-Tools CP-SAT for schedule generation
+- unittest, GitHub Actions, wheel build, Windows alpha packaging
 
-1. Методист заполняет или выгружает единый `.xlsx`.
-2. Система безопасно читает 17 основных и два необязательных канонических листа и нормализует стабильные коды.
-3. Предпросмотр показывает количество объектов, фрагменты данных, блокирующие ошибки и предупреждения по часам.
-4. После подтверждения все разделы сохраняются в одной транзакции SQLite.
-5. Оператор может просмотреть историю и вернуть ранее активную версию без повторного импорта.
-6. Перед расчётом система разворачивает нагрузку в отдельные занятия по допустимым учебным неделям и показывает блокирующую диагностику.
-7. Оператор запускает расчёт и получает в локальном интерфейсе таблицу чернового расписания без конфликтов ресурсов.
-
-## Что реализовано
-
-- доменные модели преподавателей, групп, студентов, нагрузки, специальностей, учебных планов и дисциплин;
-- канонический файл с 17 основными листами и двумя необязательными листами для цикловых комиссий и замен преподавателей;
-- проверка обязательных колонок, типов, диапазонов, дублей и ссылочной целостности;
-- проверка применимости плана группы и соответствия нагрузки дисциплинам и часам плана;
-- отклонение формул, макросов, внешних ссылок, вложенных объектов и подозрительных ZIP-контейнеров;
-- двухфазный веб-процесс `предпросмотр → активация`;
-- версионированное SQLite-хранилище, идемпотентность по SHA-256 и откат к прошлой версии;
-- CLI для проверки, импорта, статуса и смены активной версии;
-- CP-SAT-реализация контракта `ScheduleSolver`, недельная проекция нагрузки и компактные домены допустимых дат, последовательных интервалов и аудиторий;
-- учёт пяти-/шестидневной недели, праздников, переносов, сокращённых дней и недоступности преподавателя, группы и помещения;
-- проверка двойного бронирования преподавателя, группы и аудитории;
-- Windows functional alpha: локальный launcher, расчёт расписания и неподписанный per-user установщик без зависимости от установленного Python;
-- CI на Linux и Windows с Python 3.12 и сборкой wheel.
-
-## Технологический стек
-
-| Область | Технологии |
-|---|---|
-| Домен и валидация | Python 3.12, Pydantic 2 |
-| Excel | openpyxl, defusedxml |
-| Web/API | FastAPI, Uvicorn, vanilla JavaScript |
-| Хранилище | SQLite, транзакции и внешние ключи |
-| Качество | unittest, GitHub Actions, wheel build |
-| Решатель | OR-Tools CP-SAT, воспроизводимый seed, лимит времени и жёсткие конфликты ресурсов |
-
-## Быстрый запуск
+## Setup
 
 ```bash
+git clone https://github.com/xelvhk/college_auto_schedule.git
+cd college_auto_schedule
 python3 -m venv .venv
-.venv/bin/pip install -e .
+.venv/bin/pip install -e '.[test]'
 .venv/bin/uvicorn rasp.web.app:app --host 127.0.0.1 --port 8000
 ```
 
-Откройте `http://127.0.0.1:8000`. Путь к базе можно изменить переменной `RASP_DATABASE_PATH`; значение по умолчанию — `data/rasp.sqlite3`.
+Open `http://127.0.0.1:8000`.
 
-### CLI
+Optional database path:
+
+```bash
+RASP_DATABASE_PATH=data/rasp.sqlite3 .venv/bin/uvicorn rasp.web.app:app --host 127.0.0.1 --port 8000
+```
+
+## Commands
 
 ```bash
 rasp validate path/to/import.xlsx
@@ -77,88 +55,51 @@ rasp solve --database data/rasp.sqlite3 --seed 0 --time-limit 30
 rasp activate-version 1 --database data/rasp.sqlite3
 ```
 
-Коды завершения: `0` — успех, `2` — ошибка Excel-валидации, `3` — ошибка хранилища, `4` — версия не найдена, `5` — нет активной версии, `6` — решатель не построил расписание. Ответы выдаются в JSON; значения ячеек и полный путь к файлу не включаются в протокол ошибок.
-
-## Контракт Excel
-
-Названия столбцов канонического шаблона — русские. Английские технические заголовки из предыдущих версий продолжают приниматься для обратной совместимости. Канонический формат содержит 17 основных листов и два необязательных:
-
-- `Специальности` — код, название, квалификация, база и форма обучения;
-- `Учебные планы` — специальность, год набора, редакция, период действия и статус;
-- `Дисциплины` — дисциплина плана, семестр, вид занятия, контроль и плановые часы.
-- `Студенты` — стабильный код, ФИО, группа, статус, период обучения, подгруппы и элективы; чувствительные персональные колонки запрещены.
-- `Корпуса`, `Типы помещений`, `Оборудование`, `Аудитории` — коды, вместимость и оснащение; требования нагрузки сверяются с доступным фондом.
-- `Учебные годы`, `Периоды`, `Сетка звонков` — границы года, семестры/практики/сессии/каникулы и непересекающиеся интервалы смен; нагрузка ссылается на существующий учебный год.
-- `Учебные циклы` — числитель/знаменатель и произвольные циклы до 52 недель; строки нагрузки выбирают одну или несколько позиций цикла, а пустая ссылка означает занятие каждую неделю.
-- `Исключения календаря`, `Недоступность` — праздники, сокращённые и перенесённые дни, а также запреты преподавателей, групп и аудиторий по датам и, при необходимости, времени. Старые 14-листовые файлы без этой пары по-прежнему поддерживаются.
-- `Цикловые комиссии`, `Замены преподавателей` — необязательные справочники комиссий и временных замен; замена сверяется с преподавателем, учебным годом, датами и выбранной строкой нагрузки.
-
-Подробные поля и правила описаны в [контракте справочных данных](docs/specs/reference-data-imports.md), а критерии допуска к генератору — в [спецификации отчёта готовности](docs/specs/schedule-readiness-report.md). Канонический синтетический пример хранится в `tests/fixtures/valid-import.xlsx`; реальные данные колледжа в репозиторий не добавляются.
-
-## Архитектура
+## Architecture
 
 ```mermaid
 flowchart LR
-    Excel["Excel .xlsx"] --> Guard["Preflight и парсер"]
-    Guard --> Domain["Доменная валидация"]
-    Domain --> Ready["Сверка с учебным планом"]
-    Ready --> Preview["Web/API или CLI preview"]
-    Preview --> Tx["Атомарная транзакция"]
-    Tx --> SQLite["Версии в SQLite"]
-    SQLite --> Problem["Детерминированная задача"]
-    Problem --> Generator["OR-Tools CP-SAT"]
-    Generator --> Draft["Черновое расписание"]
+    Excel[Excel .xlsx] --> Guard[Preflight parser]
+    Guard --> Domain[Domain validation]
+    Domain --> Ready[Readiness report]
+    Ready --> Preview[Web/API/CLI preview]
+    Preview --> Tx[Atomic activation]
+    Tx --> SQLite[Versioned SQLite]
+    SQLite --> Problem[Deterministic solver problem]
+    Problem --> Solver[OR-Tools CP-SAT]
+    Solver --> Draft[Draft schedule]
 ```
 
-- `domain` не зависит от интерфейса и хранилища;
-- `imports` преобразует недоверенный Excel в типизированный пакет;
-- `application` координирует проверки готовности и активацию;
-- `solver` задаёт независимый контракт, недельную проекцию, допустимые размещения, CP-SAT-поиск и проверку жёстких коллизий;
-- `storage` хранит только полностью проверенные версии;
-- `web` и `cli` являются тонкими входными адаптерами.
+Key boundaries:
 
-Целевой рабочий процесс описан в [функциональном benchmark](docs/research/timetable-functional-benchmark.md). Принципы независимой реализации зафиксированы в [ADR-002](docs/decisions/002-independent-functional-design.md).
+- `domain`: core models and validation rules;
+- `imports`: untrusted Excel to typed packages;
+- `application`: readiness checks and version activation;
+- `storage`: verified versions only;
+- `solver`: schedule problem, allowed placements, CP-SAT search, collision checks;
+- `web` and `cli`: thin adapters.
 
-## Безопасность и приватность
+## Demo
 
-- Сервер по умолчанию работает только на loopback-адресе.
-- Мутации с внешним `Origin` отклоняются; ответы защищены CSP, `X-Frame-Options`, `nosniff` и запретом кеширования.
-- Реальные выгрузки колледжа должны находиться вне Git в `data/` или `imports/`.
-- Для сетевой публикации потребуются отдельные аутентификация, HTTPS и настройка доверенного прокси.
+- Web UI: `http://127.0.0.1:8000`
+- Synthetic fixtures live in `tests/fixtures/`; real college data must stay outside Git.
+- Medium benchmark workflow: `.github/workflows/solver-benchmark.yml`.
 
 ## Roadmap
 
-- [x] Безопасный импорт преподавателей, групп и нагрузки.
-- [x] Специальности, учебные планы и дисциплины из Excel.
-- [x] Студенты и подгруппы из Excel без лишних персональных данных.
-- [x] Корпуса, аудитории, типы помещений и оборудование из Excel.
-- [x] Предпросмотр, сверка часов, дефициты аудиторий и атомарная активация 17 основных и двух необязательных разделов.
-- [x] Базовый календарь, праздничные/сокращённые/перенесённые дни и недоступность ресурсов.
-- [x] Единый детерминированный отчёт готовности к расчёту в preview, API и CLI.
-- [x] Числитель/знаменатель и произвольные учебные циклы до 52 недель.
-- [x] Единые инварианты Excel, ручного ввода, CLI и API; рабочая версия может быть неполной, но решатель блокируется отчётом готовности.
-- [x] Цикловые комиссии и согласованные по области действия замены преподавателей.
-- [x] Контракт `ScheduleSolver`, недельная проекция нагрузки и базовая диагностика коллизий ресурсов.
-- [x] Допустимые даты, последовательные интервалы и аудитории с учётом календаря и недоступности.
-- [x] Первый генератор расписания на OR-Tools CP-SAT и базовая диагностика невозможности расчёта.
-- [x] Детерминированные малый и средний синтетические benchmark-наборы, оценка размера полной модели и защитный предел переменных.
-- [x] Двухэтапный расчёт 20 000 занятий и локальный pilot-gate 300 секунд / 4 ГиБ; Windows-проверка запускается отдельным workflow.
-- [ ] Ручной редактор, версии расписания и экспорт Excel/PDF.
-- [x] Технический Windows alpha EXE: launcher и внутренний installer.
-- [x] Функциональный Windows alpha EXE с первым `ScheduleSolver` и установочным smoke-тестом расчёта.
-- [ ] Подписанный installer, обновление и release smoke-тесты.
+- [x] Guarded Excel import and atomic activation.
+- [x] Versioned SQLite storage and readiness reports.
+- [x] CP-SAT draft generation with basic resource conflict checks.
+- [x] Windows functional alpha packaging workflow.
+- [ ] Manual schedule editor, schedule versions, Excel/PDF export.
+- [ ] Signed installer, update flow, release smoke tests.
 
-Полный план и критерии приёмки: [docs/roadmap.md](docs/roadmap.md).
+Full roadmap: [docs/roadmap.md](docs/roadmap.md).
 
-## Тестирование и CI
+## Status
 
-```bash
-PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
-```
+`0.4 alpha`: import, calendar, readiness report, and first CP-SAT flow work through CLI, REST API, and local UI. The solver avoids core resource conflicts, but manual editing and export are still roadmap items.
 
-Все тестовые данные синтетические. GitHub Actions запускает тесты на Linux и Windows, проверяет зависимости и компиляцию, затем собирает wheel со статическими ресурсами.
-Малый детерминированный benchmark также запускается в CI и сохраняет отдельный JSON-отчёт; контракт метрик описан в [спецификации benchmark](docs/specs/solver-benchmark.md).
+## License
 
-## Статус
-
-Проект находится на стадии `0.4 alpha`: импорт, календарь, отчёт готовности и первый CP-SAT-поиск работают сквозным сценарием через CLI, REST API и локальный интерфейс. Решатель гарантирует отсутствие базовых конфликтов ресурсов, но пока не рассчитан на семестр среднего колледжа. Следующий срез — детерминированный benchmark и защита от чрезмерной модели. Решение по поставке описано в [ADR-001](docs/decisions/001-windows-distribution.md), семантика рабочих версий — в [ADR-003](docs/decisions/003-working-data-versions.md).
+License is not specified yet.
