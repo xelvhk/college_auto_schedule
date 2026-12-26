@@ -1,0 +1,61 @@
+x-app: &application
+  image: college-timetable-online:local
+  build: .
+  restart: unless-stopped
+  environment:
+    RASP_DATABASE_URL: postgresql://rasp:${RASP_DB_PASSWORD:?Set a hex RASP_DB_PASSWORD in .env}@db:5432/rasp
+    RASP_ORIGIN: https://${RASP_HOST:?Set RASP_HOST in .env}
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: rasp
+      POSTGRES_USER: rasp
+      POSTGRES_PASSWORD: ${RASP_DB_PASSWORD:?Set RASP_DB_PASSWORD in .env}
+    volumes:
+      - postgres:/var/lib/postgresql
+    networks: [database]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "rasp", "-d", "rasp"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  web:
+    <<: *application
+    command: ["uvicorn", "rasp.web.online:create_online_app", "--factory", "--host", "0.0.0.0",
+              "--port", "8000", "--forwarded-allow-ips", "*", "--no-access-log"]
+    networks: [edge, database]
+
+  worker:
+    <<: *application
+    command: ["python", "-m", "rasp.online", "worker"]
+    networks: [database]
+
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      RASP_HOST: ${RASP_HOST:?Set RASP_HOST in .env}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [edge]
+    depends_on: [web]
+
+networks:
+  edge:
+  database:
+    internal: true
+
+volumes:
+  postgres:
+  caddy-data:
+  caddy-config:

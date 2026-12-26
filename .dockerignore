@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!pyproject.toml
+!src/
+!src/rasp/
+!src/rasp/**
+**/__pycache__/
+**/*.pyc

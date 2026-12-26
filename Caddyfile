@@ -1,0 +1,13 @@
+{$RASP_HOST} {
+    encode zstd gzip
+    header Strict-Transport-Security "max-age=31536000"
+    @semester_package path /api/online/semester-import/*
+    @other_request not path /api/online/semester-import/*
+    request_body @semester_package {
+        max_size 64MiB
+    }
+    request_body @other_request {
+        max_size 12MB
+    }
+    reverse_proxy web:8000
+}
