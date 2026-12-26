@@ -69,7 +69,7 @@ class PlacementOption(DomainModel):
     lesson_date: date
     teaching_week_start: date
     slot_codes: tuple[Code, ...] = Field(min_length=1)
-    room_code: Code
+    room_code: Code | None
     teacher_code: Code
 
 

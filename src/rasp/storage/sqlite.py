@@ -34,7 +34,7 @@ from rasp.domain.models import (
 )
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 SCHEMA = """
@@ -267,6 +267,7 @@ CREATE TABLE IF NOT EXISTS bell_slots (
     lesson_number INTEGER NOT NULL,
     starts_at TEXT NOT NULL,
     ends_at TEXT NOT NULL,
+    pair_number INTEGER,
     PRIMARY KEY (import_version_id, slot_code),
     FOREIGN KEY (import_version_id, academic_year)
         REFERENCES academic_years(import_version_id, academic_year)
@@ -479,6 +480,9 @@ class SqliteImportRepository:
                     connection.execute(
                         "ALTER TABLE teachers ADD COLUMN cycle_commission_code TEXT"
                     )
+                bell_columns = {row[1] for row in connection.execute("PRAGMA table_info(bell_slots)")}
+                if "pair_number" not in bell_columns:
+                    connection.execute("ALTER TABLE bell_slots ADD COLUMN pair_number INTEGER")
                 if current_version < SCHEMA_VERSION:
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         except sqlite3.Error as error:
@@ -764,7 +768,8 @@ class SqliteImportRepository:
             ],
         )
         connection.executemany(
-            "INSERT INTO bell_slots VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO bell_slots (import_version_id, slot_code, academic_year, shift_code, "
+            "lesson_number, starts_at, ends_at, pair_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     version_id,
@@ -774,6 +779,7 @@ class SqliteImportRepository:
                     item.lesson_number,
                     item.starts_at.isoformat(timespec="minutes"),
                     item.ends_at.isoformat(timespec="minutes"),
+                    item.pair_number,
                 )
                 for item in batch.bell_slots
             ],
@@ -1121,11 +1127,25 @@ class SqliteImportRepository:
         )
 
     def get_active_batch(self) -> ImportBatch | None:
+        return self._get_batch()
+
+    def get_batch(self, version_id: int) -> ImportBatch:
+        batch = self._get_batch(version_id)
+        if batch is None:
+            raise VersionNotFoundError(f"Unknown import version: {version_id}")
+        return batch
+
+    def _get_batch(self, version_id: int | None = None) -> ImportBatch | None:
         try:
             with self._connection() as connection:
-                active = connection.execute(
-                    "SELECT version_id FROM import_versions WHERE is_active = 1"
-                ).fetchone()
+                if version_id is None:
+                    active = connection.execute(
+                        "SELECT version_id FROM import_versions WHERE is_active = 1"
+                    ).fetchone()
+                else:
+                    active = connection.execute(
+                        "SELECT version_id FROM import_versions WHERE version_id = ?", (version_id,)
+                    ).fetchone()
                 if active is None:
                     return None
                 version_id = int(active["version_id"])
@@ -1493,6 +1513,7 @@ class SqliteImportRepository:
             lesson_number=row["lesson_number"],
             starts_at=row["starts_at"],
             ends_at=row["ends_at"],
+            pair_number=row["pair_number"],
         )
 
     @staticmethod

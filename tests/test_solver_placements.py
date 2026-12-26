@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import unittest
-from datetime import date
+from datetime import date, time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +15,7 @@ from rasp.domain.models import (
 )
 from rasp.imports.excel import read_import_workbook
 from rasp.solver import build_solver_problem
+from rasp.solver.placements import _slot_sequences
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -27,6 +28,16 @@ class SolverPlacementDomainTests(unittest.TestCase):
     def options(self, batch=None):
         problem = build_solver_problem(batch or self.batch)
         return problem, problem.placement_domains[0].options
+
+    def test_tagged_halves_only_rejoin_their_own_pair(self):
+        times = ((time(8), time(8, 45)), (time(8, 45), time(9, 30)),
+                 (time(9, 40), time(10, 25)), (time(10, 25), time(11, 10)))
+        slots = tuple(BellSlot(slot_code=f"H{number}", academic_year="2026/2027", shift_code="A",
+                               lesson_number=number, pair_number=1 + (number - 1) // 2, starts_at=start, ends_at=end)
+                      for number, (start, end) in enumerate(times, 1))
+        self.assertEqual(len(_slot_sequences(slots, 1)), 4)
+        self.assertEqual([tuple(slot.slot_code for slot in row) for row in _slot_sequences(slots, 2)],
+                         [("H1", "H2"), ("H3", "H4")])
 
     def test_canonical_domain_respects_cycle_week_and_full_day_unavailability(self) -> None:
         unsuitable_room = Room(

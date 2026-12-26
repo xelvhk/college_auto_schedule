@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from collections import defaultdict
 from dataclasses import dataclass
-from datetime import time
+from datetime import date, datetime, time, timedelta
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -15,6 +16,22 @@ from rasp.domain.models import (
     CalendarPeriod,
     ResourceUnavailability,
 )
+
+
+def invalid_bell_pairs(rows: Iterable[tuple[int, BellSlot]]) -> Iterable[int]:
+    pairs = defaultdict(list)
+    for row_number, slot in rows:
+        if slot.pair_number is not None:
+            pairs[slot.academic_year, slot.shift_code, slot.pair_number].append((row_number, slot))
+    for halves in pairs.values():
+        halves.sort(key=lambda item: item[1].lesson_number)
+        if len(halves) == 2:
+            (_, first), (_, second) = halves
+            if (first.lesson_number + 1 == second.lesson_number and first.ends_at == second.starts_at
+                    and all(datetime.combine(date.min, slot.ends_at) - datetime.combine(date.min, slot.starts_at)
+                            == timedelta(minutes=45) for _, slot in halves)):
+                continue
+        yield from (row for row, _ in halves)
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +210,10 @@ def build_calendar_batch(
                             "Bell slots inside a shift must not overlap",
                         )
                     )
+
+    for row_number in invalid_bell_pairs(slots):
+        issues.append(CalendarIssue("bell_slots", row_number, "pair_number", "invalid_bell_pair",
+                                    "Укажите две последовательные половины по 45 минут с одним номером пары"))
 
     for row_number, exception in exceptions:
         year = years_by_code.get(exception.academic_year)

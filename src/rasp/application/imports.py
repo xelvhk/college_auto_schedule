@@ -9,6 +9,7 @@ from rasp.application.readiness import (
     analyze_curriculum_alignment,
 )
 from rasp.domain.models import ImportBatch, ReferenceDataBatch
+from rasp.imports.calendar import invalid_bell_pairs
 from rasp.imports.excel import (
     ImportIssue,
     ImportValidationError,
@@ -268,6 +269,10 @@ def validate_activation_invariants(batch: ImportBatch) -> None:
                     "unknown_academic_year",
                     "Record references an unknown academic year",
                 )
+
+    for row_number in invalid_bell_pairs(enumerate(batch.bell_slots, start=2)):
+        add_issue("bell_slots", row_number, "pair_number", "invalid_bell_pair",
+                  "Укажите две последовательные половины по 45 минут с одним номером пары")
 
     resource_codes = {
         "teacher": set(teachers), "group": set(groups), "room": rooms,

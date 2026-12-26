@@ -11,6 +11,7 @@ from rasp.domain.models import (
     CalendarPeriod,
     CalendarPeriodType,
     ImportBatch,
+    LessonType,
     WorkloadItem,
 )
 from rasp.solver.contracts import (
@@ -41,11 +42,14 @@ def _period_week_starts(period: CalendarPeriod) -> tuple[date, ...]:
 
 
 def _eligible_weeks(batch: ImportBatch, workload: WorkloadItem) -> tuple[date, ...]:
+    allowed_periods = {CalendarPeriodType.TEACHING}
+    if workload.lesson_type in {LessonType.EXAM, LessonType.CREDIT}:
+        allowed_periods.add(CalendarPeriodType.EXAM_SESSION)
     periods = sorted(
         (
             period
             for period in batch.calendar_periods
-            if period.period_type is CalendarPeriodType.TEACHING
+            if period.period_type in allowed_periods
             and period.academic_year == workload.academic_year
             and period.semester == workload.semester
         ),

@@ -477,7 +477,7 @@ class SqliteImportRepositoryTests(unittest.TestCase):
             version = connection.execute("PRAGMA user_version").fetchone()[0]
 
         self.assertEqual(row, ("ИС-101", None))
-        self.assertEqual(version, 9)
+        self.assertEqual(version, 10)
 
     def test_migrates_legacy_workload_table_with_weekly_defaults(self) -> None:
         legacy_database = Path(self.temporary_directory.name) / "legacy-workload.sqlite3"
@@ -522,7 +522,7 @@ class SqliteImportRepositoryTests(unittest.TestCase):
         self.assertIn("cycle_code", columns)
         self.assertIn("cycle_week_numbers", columns)
         self.assertEqual(columns["cycle_week_numbers"][4], "''")
-        self.assertEqual(version, 9)
+        self.assertEqual(version, 10)
 
     def test_corrupted_stored_record_returns_safe_storage_error(self) -> None:
         self.repository.activate_import(

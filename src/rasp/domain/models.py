@@ -286,6 +286,7 @@ class BellSlot(DomainModel):
     lesson_number: int = Field(ge=1, le=20)
     starts_at: time
     ends_at: time
+    pair_number: int | None = Field(default=None, ge=1, le=20)
 
     @field_validator("slot_code", "shift_code")
     @classmethod

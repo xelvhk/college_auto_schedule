@@ -222,6 +222,7 @@ RUSSIAN_HEADERS = {
         "lesson_number": "Номер занятия",
         "starts_at": "Начало",
         "ends_at": "Окончание",
+        "pair_number": "Номер пары (для половин)",
     },
     "Исключения календаря": {
         "exception_code": "Код исключения",
@@ -975,7 +976,7 @@ def preflight_import_workbook(path: str | Path) -> None:
         raise ImportValidationError(issues)
 
 
-def _read_sheet_rows(worksheet: Any) -> list[dict[str, Any]]:
+def _read_sheet_rows(worksheet: Any, *, columns=None, required=None, with_row_number=False) -> list[dict[str, Any]]:
     issues: list[ImportIssue] = []
     row_iterator = worksheet.iter_rows(values_only=False)
     header_cells = next(row_iterator, None)
@@ -1015,11 +1016,11 @@ def _read_sheet_rows(worksheet: Any) -> list[dict[str, Any]]:
                 "Header cells must be non-empty",
             )
         )
+    if columns is None:
+        columns = (RUSSIAN_HEADERS | OPTIONAL_RUSSIAN_HEADERS)[worksheet.title]
     aliases = {
         russian.casefold(): canonical
-        for canonical, russian in (
-            RUSSIAN_HEADERS | OPTIONAL_RUSSIAN_HEADERS
-        )[worksheet.title].items()
+        for canonical, russian in columns.items()
     }
     headers = [aliases.get(header.casefold(), header) for header in headers]
     duplicate_headers = {header for header in headers if headers.count(header) > 1}
@@ -1033,7 +1034,7 @@ def _read_sheet_rows(worksheet: Any) -> list[dict[str, Any]]:
                 f"Duplicate headers: {', '.join(sorted(duplicate_headers))}",
             )
         )
-    missing = REQUIRED_HEADERS[worksheet.title] - set(headers)
+    missing = (REQUIRED_HEADERS[worksheet.title] if required is None else required) - set(headers)
     if missing:
         issues.append(
             ImportIssue(
@@ -1085,7 +1086,10 @@ def _read_sheet_rows(worksheet: Any) -> list[dict[str, Any]]:
             values.append(cell.value)
         values.extend([None] * (len(headers) - len(values)))
         if any(value is not None and value != "" for value in values):
-            rows.append(dict(zip(headers, values, strict=True)))
+            row = dict(zip(headers, values, strict=True))
+            if with_row_number:
+                row["_excel_row"] = row_number
+            rows.append(row)
 
     if issues:
         raise ImportValidationError(issues)

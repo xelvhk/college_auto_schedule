@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import date, time, timedelta
 
 from rasp.application.cycles import workload_applies_on_date
@@ -11,6 +11,7 @@ from rasp.domain.models import (
     CalendarPeriodType,
     Group,
     ImportBatch,
+    LessonType,
     ResourceUnavailability,
     ResourceType,
     Room,
@@ -30,6 +31,8 @@ STUDY_WEEK_DAYS = {"five_days": 5, "six_days": 6}
 AvailabilityIndex = dict[
     tuple[ResourceType, str], tuple[ResourceUnavailability, ...]
 ]
+BellFilter = Callable[[str, str | None, date, date, str], bool]
+DateFilter = Callable[[WorkloadItem, date], bool]
 
 
 def _monday(day: date) -> date:
@@ -87,6 +90,10 @@ def _slot_sequences(
     )
     sequences: list[tuple[BellSlot, ...]] = []
     for start_index, first in enumerate(ordered):
+        if (duration_academic_hours > 1 and first.pair_number is not None and start_index
+                and ordered[start_index - 1].shift_code == first.shift_code
+                and ordered[start_index - 1].pair_number == first.pair_number):
+            continue
         total_hours = 0
         current: list[BellSlot] = []
         expected_number = first.lesson_number
@@ -102,7 +109,9 @@ def _slot_sequences(
             total_hours += slot_hours
             current.append(slot)
             if total_hours == duration_academic_hours:
-                sequences.append(tuple(current))
+                if (duration_academic_hours == 1 or slot.pair_number is None or
+                        len(current) > 1 and current[-2].pair_number == slot.pair_number):
+                    sequences.append(tuple(current))
                 break
             if total_hours > duration_academic_hours:
                 break
@@ -225,14 +234,19 @@ def _teaching_dates(
     batch: ImportBatch,
     workload: WorkloadItem,
     group: Group,
+    *,
+    ignore_cycle: bool = False,
 ) -> tuple[tuple[date, date], ...]:
     week_days = STUDY_WEEK_DAYS.get(group.study_week_type or "")
     if week_days is None:
         return ()
+    allowed_periods = {CalendarPeriodType.TEACHING}
+    if workload.lesson_type in {LessonType.EXAM, LessonType.CREDIT}:
+        allowed_periods.add(CalendarPeriodType.EXAM_SESSION)
     periods = (
         period
         for period in batch.calendar_periods
-        if period.period_type is CalendarPeriodType.TEACHING
+        if period.period_type in allowed_periods
         and period.academic_year == workload.academic_year
         and period.semester == workload.semester
     )
@@ -268,13 +282,13 @@ def _teaching_dates(
         if item.active
     }
     cycle = cycles.get(workload.cycle_code) if workload.cycle_code else None
-    if workload.cycle_code is not None and cycle is None:
+    if not ignore_cycle and workload.cycle_code is not None and cycle is None:
         return ()
     result: set[tuple[date, date]] = set()
     for schedule_date in schedule_dates:
         if schedule_date.weekday() >= week_days and schedule_date not in working_dates:
             continue
-        if not workload_applies_on_date(workload, schedule_date, cycle):
+        if not ignore_cycle and not workload_applies_on_date(workload, schedule_date, cycle):
             continue
         actual_date = transfers.get(schedule_date, schedule_date)
         if actual_date in holidays:
@@ -298,6 +312,104 @@ def _shortened_cutoffs(batch: ImportBatch, academic_year: str) -> dict[date, tim
     return cutoffs
 
 
+class PlacementLookup:
+    """Validate individual edits with the same calendar and resource predicates as the solver."""
+
+    def __init__(self, batch: ImportBatch) -> None:
+        self.batch = batch
+        self.groups = {item.group_code: item for item in batch.groups}
+        self.workloads = {item.workload_row_code: item for item in batch.workloads}
+        self.active_teachers = {item.teacher_code for item in batch.teachers if item.active}
+        self.active_rooms = {item.room_code for item in batch.rooms if item.active}
+        self.slots = {item.slot_code: item for item in batch.bell_slots}
+        self.availability = _availability_index(batch)
+        self.domains = {}
+        self.cutoffs = {year: _shortened_cutoffs(batch, year)
+                        for year in {workload.academic_year for workload in batch.workloads}}
+
+    def _domain(self, workload, group, ignore_cycle=False):
+        key = workload, ignore_cycle
+        if key not in self.domains:
+            dates = defaultdict(set)
+            for planned, actual in _teaching_dates(self.batch, workload, group, ignore_cycle=ignore_cycle):
+                dates[actual].add(_monday(planned))
+            slots = tuple(s for s in self.batch.bell_slots if s.academic_year == workload.academic_year)
+            sequences = {sequence[0].slot_code: sequence
+                         for sequence in _slot_sequences(slots, workload.event_duration_hours)}
+            rooms = {room.room_code for room in _matching_rooms(self.batch, workload, group)}
+            self.domains[key] = dates, sequences, rooms
+        return self.domains[key]
+
+    def teaching_weeks(self, workload_code: str) -> set[date]:
+        workload = self.workloads[workload_code]
+        group = self.groups.get(workload.group_code)
+        if group is None:
+            return set()
+        dates, _, _ = self._domain(workload, group)
+        return {week for weeks in dates.values() for week in weeks}
+
+    def generation_domain(self, workload_code: str):
+        workload = self.workloads[workload_code]
+        dates, sequences, rooms = self._domain(workload, self.groups[workload.group_code])
+        return dates, tuple(sequences), tuple(sorted(rooms))
+
+    def generation_teacher(self, workload_code: str, day: date) -> str:
+        return _effective_teacher_code(self.batch, self.workloads[workload_code], day)
+
+    def slot_sequence(self, workload_code: str, slot_code: str | None) -> tuple[BellSlot, ...] | None:
+        workload = self.workloads[workload_code]
+        _, sequences, _ = self._domain(workload, self.groups[workload.group_code])
+        return sequences.get(slot_code)
+
+    def room_available(self, code, day, slot_codes) -> bool:
+        return code in self.active_rooms and _resource_is_available(
+            self.availability, ResourceType.ROOM, code, day, tuple(self.slots[slot] for slot in slot_codes))
+
+    def teacher_available(self, code, day, slot_codes) -> bool:
+        return code in self.active_teachers and _resource_is_available(
+            self.availability, ResourceType.TEACHER, code, day, tuple(self.slots[slot] for slot in slot_codes))
+
+    def check(
+        self, workload_code: str, day: date, slot_code: str, room_code: str | None,
+        teacher_code: str, *, remote: bool = False, teaching_week: date | None = None,
+        bell_filter: BellFilter | None = None,
+        ignore_cycle: bool = False, retake_hours: int | None = None, subgroup: str | None = None,
+    ) -> PlacementOption | None:
+        workload = self.workloads.get(workload_code)
+        if workload is None or teacher_code not in self.active_teachers:
+            return None
+        if retake_hours is not None:
+            workload = workload.model_copy(update={"lesson_type": LessonType.EXAM,
+                                                    "event_duration_hours": retake_hours, "subgroup": subgroup})
+        group = self.groups.get(workload.group_code)
+        if group is None:
+            return None
+        dates, sequences, rooms = self._domain(workload, group, ignore_cycle)
+        sequence = sequences.get(slot_code)
+        if day not in dates or sequence is None or (room_code is not None if remote else room_code not in rooms):
+            return None
+        weeks = sorted(week for week in dates[day] if
+                       (teaching_week is None or week == teaching_week) and
+                       (bell_filter is None or bell_filter(group.group_code, room_code, day, week,
+                                                           sequence[0].shift_code)))
+        if not weeks:
+            return None
+        cutoff = self.cutoffs[workload.academic_year].get(day)
+        if cutoff is not None and any(slot.ends_at > cutoff for slot in sequence):
+            return None
+        for resource_type, resource_code in (
+            (ResourceType.GROUP, group.group_code), (ResourceType.TEACHER, teacher_code),
+            (ResourceType.ROOM, room_code),
+        ):
+            if resource_code is not None and not _resource_is_available(
+                self.availability, resource_type, resource_code, day, sequence
+            ):
+                return None
+        return PlacementOption(lesson_date=day, teaching_week_start=weeks[0],
+                               slot_codes=tuple(slot.slot_code for slot in sequence),
+                               room_code=room_code, teacher_code=teacher_code)
+
+
 def build_placement_domains(
     batch: ImportBatch,
     *,
@@ -305,6 +417,12 @@ def build_placement_domains(
     teaching_week_starts: set[date] | None = None,
     room_candidate_limit: int | None = None,
     room_candidate_offset: int = 0,
+    dates: set[date] | None = None,
+    teacher_override: str | None = None,
+    remote: bool = False,
+    bell_filter: BellFilter | None = None,
+    date_filter: DateFilter | None = None,
+    ignore_cycle: bool = False,
 ) -> tuple[tuple[WorkloadPlacementDomain, ...], tuple[SolverDiagnostic, ...]]:
     diagnostics: list[SolverDiagnostic] = []
     domains: list[WorkloadPlacementDomain] = []
@@ -371,17 +489,23 @@ def build_placement_domains(
             if group is not None
             else ()
         )
+        room_codes = (None,) if remote else tuple(room.room_code for room in rooms)
         teaching_dates = (
-            _teaching_dates(batch, workload, group) if group is not None else ()
+            _teaching_dates(batch, workload, group, ignore_cycle=ignore_cycle) if group is not None else ()
         )
         cutoffs = _shortened_cutoffs(batch, workload.academic_year)
         for schedule_date, actual_date in teaching_dates:
+            teaching_week = _monday(schedule_date)
+            if dates is not None and actual_date not in dates:
+                continue
+            if date_filter and not date_filter(workload, actual_date):
+                continue
             if (
                 teaching_week_starts is not None
-                and _monday(schedule_date) not in teaching_week_starts
+                and teaching_week not in teaching_week_starts
             ):
                 continue
-            effective_teacher_code = _effective_teacher_code(batch, workload, actual_date)
+            effective_teacher_code = teacher_override or _effective_teacher_code(batch, workload, actual_date)
             for slots in sequences:
                 cutoff = cutoffs.get(actual_date)
                 if cutoff is not None and any(slot.ends_at > cutoff for slot in slots):
@@ -400,11 +524,14 @@ def build_placement_domains(
                     slots,
                 ):
                     continue
-                for room in rooms:
-                    if not _resource_is_available(
+                for room_code in room_codes:
+                    if bell_filter and not bell_filter(workload.group_code, room_code, actual_date,
+                                                       teaching_week, slots[0].shift_code):
+                        continue
+                    if room_code is not None and not _resource_is_available(
                         availability,
                         ResourceType.ROOM,
-                        room.room_code,
+                        room_code,
                         actual_date,
                         slots,
                     ):
@@ -412,9 +539,9 @@ def build_placement_domains(
                     options.append(
                         PlacementOption(
                             lesson_date=actual_date,
-                            teaching_week_start=_monday(schedule_date),
+                            teaching_week_start=teaching_week,
                             slot_codes=tuple(slot.slot_code for slot in slots),
-                            room_code=room.room_code,
+                            room_code=room_code,
                             teacher_code=effective_teacher_code,
                         )
                     )
@@ -442,7 +569,7 @@ def build_placement_domains(
                 key=lambda item: (
                     item.lesson_date,
                     item.slot_codes,
-                    item.room_code,
+                    item.room_code or "",
                     item.teaching_week_start,
                 ),
             )
