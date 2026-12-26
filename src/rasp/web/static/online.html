@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Расписание колледжа</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/online.css">
+  <script type="module" src="/static/online.js"></script>
+</head>
+<body>
+  <a class="skip" href="#workspace">К основному содержимому</a>
+  <header class="top">
+    <div class="top-inner"><a class="brand" href="/" aria-label="Расписание колледжа, главная"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong>Расписание колледжа</strong></a><nav id="navigation" aria-label="Навигация"><a class="btn text" href="/staff">Вход для сотрудников</a><a class="btn text" href="/help">Помощь</a></nav></div>
+  </header>
+  <main class="shell" id="workspace" tabindex="-1">
+    <div id="notice" role="status" aria-live="polite"></div>
+    <div id="screen" aria-busy="true"><h1>Расписание занятий</h1><p>Загружаем расписание…</p></div>
+    <noscript><p>Чтобы открыть расписание, включите JavaScript в браузере.</p></noscript>
+  </main>
+  <dialog id="modal" aria-labelledby="dialog-title"></dialog>
+</body>
+</html>

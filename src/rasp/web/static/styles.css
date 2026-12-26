@@ -31,6 +31,24 @@ body {
   background-size: 100% 2rem;
 }
 
+body.online-import {
+  --ink: #1c2440;
+  --ink-muted: #4e5a72;
+  --paper: #f4f6fb;
+  --surface: #fff;
+  --line: #d9e0ed;
+  --line-strong: #7a869d;
+  --accent: #3336ad;
+  --accent-dark: #25287f;
+  --accent-soft: #ebeefe;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.online-import .eyebrow { display: none; }
+.online-import .header-inner { flex-wrap: wrap; gap: 4px 16px; padding-block: 8px; }
+.import-help { display: inline-flex; align-items: center; min-height: 44px; margin-inline-start: auto; font-weight: 650; color: var(--accent); }
+
 button, input { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; }

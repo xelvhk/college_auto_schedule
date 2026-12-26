@@ -233,13 +233,21 @@ def _status_payload(repository: SqliteImportRepository) -> dict[str, object]:
     }
 
 
-def create_app(database_path: str | Path | None = None) -> FastAPI:
+def create_app(
+    database_path: str | Path | None = None,
+    *,
+    repository=None,
+    allowed_hosts: tuple[str, ...] | None = None,
+    online_origin: str | None = None,
+) -> FastAPI:
     resolved_database = Path(
         database_path
         if database_path is not None
         else os.environ.get("RASP_DATABASE_PATH", "data/rasp.sqlite3")
     )
-    repository = SqliteImportRepository(resolved_database)
+    local_mode = repository is None
+    if local_mode:
+        repository = SqliteImportRepository(resolved_database)
     app = FastAPI(
         title="College Timetable",
         docs_url=None,
@@ -248,7 +256,7 @@ def create_app(database_path: str | Path | None = None) -> FastAPI:
     )
     app.add_middleware(
         TrustedHostMiddleware,
-        allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"],
+        allowed_hosts=list(allowed_hosts or ("127.0.0.1", "localhost", "[::1]", "testserver")),
     )
 
     @app.exception_handler(ApiError)
@@ -265,14 +273,18 @@ def create_app(database_path: str | Path | None = None) -> FastAPI:
     async def security_boundary(request: Request, call_next):
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             origin = request.headers.get("origin")
-            if origin and urlparse(origin).hostname not in LOOPBACK_HOSTS:
+            allowed = (
+                origin == online_origin if online_origin
+                else not origin or urlparse(origin).hostname in LOOPBACK_HOSTS
+            )
+            if not allowed:
                 return JSONResponse(
                     status_code=403,
                     content={
                         "valid": False,
                         "error": {
                             "code": "cross_site_request",
-                            "message": "Запрос разрешен только из локального интерфейса",
+                            "message": "Запрос разрешён только с адреса приложения",
                         },
                     },
                 )
@@ -354,7 +366,7 @@ def create_app(database_path: str | Path | None = None) -> FastAPI:
             except ImportValidationError as error:
                 return JSONResponse(status_code=422, content=_issues_payload(error))
         try:
-            if repository.database_path.exists():
+            if not local_mode or repository.database_path.exists():
                 repository.initialize()
                 active_batch = repository.get_active_batch()
             else:
@@ -576,9 +588,10 @@ def create_app(database_path: str | Path | None = None) -> FastAPI:
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-    @app.get("/", include_in_schema=False)
-    def index() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+    if local_mode:
+        @app.get("/", include_in_schema=False)
+        def index() -> FileResponse:
+            return FileResponse(STATIC_DIR / "index.html")
 
     return app
 
