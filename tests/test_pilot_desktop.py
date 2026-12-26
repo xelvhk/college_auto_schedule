@@ -1,5 +1,6 @@
 import sqlite3
 import unittest
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
@@ -73,7 +74,7 @@ class PilotDesktopTests(unittest.TestCase):
         fixture = Path(__file__).parent / "fixtures" / "valid-import.xlsx"
         batch = read_import_workbook(fixture)
         version = repo.activate_import(batch, source_name="test.xlsx", source_sha256="a" * 64)
-        with sqlite3.connect(source) as db:
+        with closing(sqlite3.connect(source)) as db:
             db.execute("PRAGMA journal_mode=DELETE")
         original = source.read_bytes()
         _copy_legacy_inputs(self.store, source)
